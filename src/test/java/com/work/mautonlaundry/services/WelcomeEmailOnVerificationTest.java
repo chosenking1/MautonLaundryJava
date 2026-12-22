@@ -4,6 +4,7 @@ import com.work.mautonlaundry.data.model.AppUser;
 import com.work.mautonlaundry.data.model.VerificationToken;
 import com.work.mautonlaundry.data.repository.UserRepository;
 import com.work.mautonlaundry.data.repository.VerificationTokenRepository;
+import com.work.mautonlaundry.util.TokenGenerator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -43,6 +44,7 @@ class WelcomeEmailOnVerificationTest {
     @Mock private EmailService emailService;
     @Mock private CacheManager cacheManager;
     @Mock private Cache usersCache;
+    @Mock private TokenGenerator tokenGenerator;
 
     @InjectMocks private UserServiceImpl userService;
 
@@ -70,7 +72,7 @@ class WelcomeEmailOnVerificationTest {
     void firstVerificationWelcomesTheUserByFirstName() {
         when(tokenRepository.findByToken("tok-1")).thenReturn(Optional.of(tokenFor(user)));
 
-        assertThat(userService.verifyEmail("tok-1")).isTrue();
+        assertThat(userService.verifyEmail("tok-1")).isEqualTo(EmailVerificationOutcome.VERIFIED);
 
         verify(emailService).sendWelcomeEmail("Ada@Example.com", "Ada");
     }
@@ -78,12 +80,12 @@ class WelcomeEmailOnVerificationTest {
     @Test
     void anAlreadyVerifiedUserIsNotWelcomedAgain() {
         // Two verification links can be live at once; clicking the older one after
-        // the account is confirmed still returns true, and used to be
-        // indistinguishable from a first verification.
+        // the account is confirmed is reported as already verified, not as a
+        // first verification.
         user.setEmailVerified(true);
         when(tokenRepository.findByToken("tok-1")).thenReturn(Optional.of(tokenFor(user)));
 
-        assertThat(userService.verifyEmail("tok-1")).isTrue();
+        assertThat(userService.verifyEmail("tok-1")).isEqualTo(EmailVerificationOutcome.ALREADY_VERIFIED);
 
         verify(emailService, never()).sendWelcomeEmail(anyString(), any());
     }
@@ -93,7 +95,7 @@ class WelcomeEmailOnVerificationTest {
         user.setFull_name(null);
         when(tokenRepository.findByToken("tok-1")).thenReturn(Optional.of(tokenFor(user)));
 
-        assertThat(userService.verifyEmail("tok-1")).isTrue();
+        assertThat(userService.verifyEmail("tok-1")).isEqualTo(EmailVerificationOutcome.VERIFIED);
 
         verify(emailService).sendWelcomeEmail(eq("Ada@Example.com"), eq(null));
     }
@@ -104,7 +106,7 @@ class WelcomeEmailOnVerificationTest {
         expired.setExpiryDate(LocalDateTime.now().minusMinutes(1));
         when(tokenRepository.findByToken("tok-1")).thenReturn(Optional.of(expired));
 
-        assertThat(userService.verifyEmail("tok-1")).isFalse();
+        assertThat(userService.verifyEmail("tok-1")).isEqualTo(EmailVerificationOutcome.EXPIRED);
 
         verify(emailService, never()).sendWelcomeEmail(anyString(), any());
         verify(userRepository, never()).save(any());
@@ -116,7 +118,7 @@ class WelcomeEmailOnVerificationTest {
         used.setUsed(true);
         when(tokenRepository.findByToken("tok-1")).thenReturn(Optional.of(used));
 
-        assertThat(userService.verifyEmail("tok-1")).isFalse();
+        assertThat(userService.verifyEmail("tok-1")).isEqualTo(EmailVerificationOutcome.INVALID);
 
         verify(emailService, never()).sendWelcomeEmail(anyString(), any());
     }
@@ -125,7 +127,7 @@ class WelcomeEmailOnVerificationTest {
     void anUnknownTokenSendsNothing() {
         when(tokenRepository.findByToken("nope")).thenReturn(Optional.empty());
 
-        assertThat(userService.verifyEmail("nope")).isFalse();
+        assertThat(userService.verifyEmail("nope")).isEqualTo(EmailVerificationOutcome.INVALID);
 
         verify(emailService, never()).sendWelcomeEmail(anyString(), any());
     }
@@ -139,5 +141,29 @@ class WelcomeEmailOnVerificationTest {
         assertThat(user.getEmailVerified()).isTrue();
         verify(userRepository, times(1)).save(user);
         verify(usersCache).evict("ada@example.com");
+    }
+
+    @Test
+    void aPasswordResetTokenDoesNotConfirmTheEmail() {
+        VerificationToken reset = tokenFor(user);
+        reset.setTokenType(VerificationToken.TokenType.PASSWORD_RESET);
+        when(tokenRepository.findByToken("tok-1")).thenReturn(Optional.of(reset));
+
+        assertThat(userService.verifyEmail("tok-1")).isEqualTo(EmailVerificationOutcome.INVALID);
+
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void anExpiredLinkCanResendWithoutTheEmail() {
+        VerificationToken expired = tokenFor(user);
+        expired.setExpiryDate(LocalDateTime.now().minusMinutes(1));
+        when(tokenRepository.findByToken("tok-1")).thenReturn(Optional.of(expired));
+        when(userRepository.findUserByEmail("Ada@Example.com")).thenReturn(Optional.of(user));
+        when(tokenGenerator.generateSecureToken()).thenReturn("tok-2");
+
+        userService.resendVerificationForToken("tok-1");
+
+        verify(emailService).sendVerificationEmail("Ada@Example.com", "tok-2");
     }
 }
